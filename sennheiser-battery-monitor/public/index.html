@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sennheiser Battery Monitor</title>
+  <title>Wireless Battery Monitor</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -16,7 +16,7 @@
           <line x1="12" y1="19" x2="12" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           <line x1="8" y1="23" x2="16" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         </svg>
-        <span>Sennheiser Battery Monitor</span>
+        <span>Wireless Battery Monitor</span>
       </div>
       <div class="header-status">
         <span id="ble-indicator" class="indicator indicator--off" title="BLE adapter status"></span>
@@ -46,8 +46,8 @@
         </svg>
       </div>
       <h2>No transmitters found yet</h2>
-      <p>Make sure your Sennheiser EW-D or EW-DP transmitter is powered on and within Bluetooth range (~10 m).</p>
-      <p class="hint">The server scans continuously — devices will appear automatically when discovered.</p>
+      <p>Make sure your Sennheiser EW-D/EW-DP transmitter is on and within BLE range (~10 m), or your Shure SLXD receiver is reachable on the network.</p>
+      <p class="hint">The server scans and connects continuously — devices will appear automatically.</p>
     </div>
 
     <!-- Device grid -->
@@ -66,7 +66,10 @@
           </svg>
           <h3 class="card-name">Device</h3>
         </div>
-        <span class="status-badge">connecting</span>
+        <div class="card-badges">
+          <span class="status-badge">connecting</span>
+          <span class="transport-badge" data-transport="">BLE</span>
+        </div>
       </div>
 
       <div class="battery-section">
@@ -115,7 +118,7 @@
       </div>
 
       <details class="services-details">
-        <summary>Discovered BLE services</summary>
+        <summary class="details-summary">Details</summary>
         <ul class="services-list"></ul>
       </details>
     </article>

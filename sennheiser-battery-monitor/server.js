@@ -1,19 +1,25 @@
 /**
- * Sennheiser EW-D / EW-DP Battery Monitor
- * Node.js BLE backend using @abandonware/noble + WebSocket + Express
+ * Wireless Battery Monitor
+ * Monitors Sennheiser EW-D/EW-DP transmitters via BLE
+ *          and Shure SLXD receivers via TCP (port 2202)
  *
- * Protocol notes for Sennheiser EW-D/EW-DP:
- * - Primary connection: BLE (used by Smart Assist mobile app)
- * - Standard Battery Service UUID:  0x180F  (char 0x2A19 = battery %)
- * - Sennheiser may use proprietary UUIDs on top — discovery mode logs all
- *   found services so you can identify the right characteristic in the field.
- * - EW-D/EW-DP advertise under names like: "EW-D SKM", "SKM EW-D", "EW-DP SKM", etc.
+ * Sennheiser protocol:
+ * - BLE, standard Battery Service 0x180F / char 0x2A19 (proprietary UUIDs discoverable)
+ * - Devices advertise as: "EW-D SKM", "SKM EW-D", "EW-DP SKM", etc.
+ *
+ * Shure SLXD protocol:
+ * - TCP port 2202, ASCII commands e.g. < GET 0 TX_BATT_BARS >
+ * - Receiver replies with < REP 0 TX_BATT_BARS 004 > (0-5 bars, 255=unknown)
+ * - Also supports < GET 0 TX_BATT_MINS > for minutes remaining (65535=unknown)
+ * - Receiver also sends autonomous REP messages when values change
  */
 
 'use strict';
 
 const express   = require('express');
 const http      = require('http');
+const net       = require('net');
+const fs        = require('fs');
 const { WebSocketServer } = require('ws');
 const path      = require('path');
 let   noble;
@@ -41,6 +47,32 @@ const SCAN_RESTART_MS  = 10_000;   // restart scan after this idle period
 const POLL_INTERVAL_MS = 30_000;   // re-read battery every 30 s
 const DISCOVERY_MODE   = process.env.DISCOVERY === '1';  // log ALL BLE devices
 
+// ── Shure SLXD Configuration ───────────────────────────────────────────────
+const SHURE_PORT              = 2202;
+const SHURE_POLL_INTERVAL_MS  = 30_000;
+const SHURE_RECONNECT_BASE_MS = 2_000;
+const SHURE_RECONNECT_MAX_MS  = 30_000;
+const SHURE_CHANNELS          = [0, 1];  // probe both; channel 1 dropped if no response
+
+/**
+ * Load Shure receiver host list.
+ * SHURE_HOSTS env var (comma-separated IPs) overrides config.json.
+ * @returns {{ host: string, name: string }[]}
+ */
+function loadShureHosts() {
+  if (process.env.SHURE_HOSTS) {
+    return process.env.SHURE_HOSTS.split(',')
+      .map(s => s.trim()).filter(Boolean)
+      .map((host, i) => ({ host, name: `Shure Receiver ${i + 1}` }));
+  }
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+    return Array.isArray(cfg.shureHosts) ? cfg.shureHosts : [];
+  } catch { return []; }
+}
+
+const SHURE_HOSTS = loadShureHosts();
+
 // ── State ──────────────────────────────────────────────────────────────────
 /** @type {Map<string, DeviceState>} keyed by peripheral.id */
 const devices = new Map();
@@ -50,11 +82,17 @@ const devices = new Map();
  * @property {string}   id
  * @property {string}   name
  * @property {number}   rssi
- * @property {number|null} battery   0-100 or null if unknown
- * @property {string}   status       'scanning'|'connecting'|'connected'|'error'
+ * @property {number|null} battery        0-100 or null if unknown
+ * @property {string}   status            'scanning'|'connecting'|'connected'|'error'
  * @property {string[]} discoveredServices
- * @property {Object}   peripheral   noble peripheral handle
+ * @property {Object}   [peripheral]      noble peripheral handle (Sennheiser only)
  * @property {ReturnType<typeof setInterval>|null} pollTimer
+ * @property {'sennheiser'|'shure'} [type]
+ * @property {number|null} [batteryMins]  minutes remaining (Shure only)
+ * @property {number}  [channel]          channel index 0 or 1 (Shure only)
+ * @property {string}  [receiverHost]     IP address (Shure only)
+ * @property {net.Socket} [socket]        TCP socket (Shure only)
+ * @property {number}  [reconnectDelay]   current backoff delay ms (Shure only)
  */
 
 // ── Express + HTTP + WebSocket ─────────────────────────────────────────────
@@ -81,14 +119,7 @@ function sendSnapshot(ws) {
 }
 
 function devicesPayload() {
-  return Array.from(devices.values()).map(d => ({
-    id:      d.id,
-    name:    d.name,
-    rssi:    d.rssi,
-    battery: d.battery,
-    status:  d.status,
-    discoveredServices: d.discoveredServices
-  }));
+  return Array.from(devices.values()).map(devEntry);
 }
 
 wss.on('connection', ws => {
@@ -180,7 +211,20 @@ function onDiscover(peripheral) {
 }
 
 function devEntry(d) {
-  return { id: d.id, name: d.name, rssi: d.rssi, battery: d.battery, status: d.status, discoveredServices: d.discoveredServices };
+  const e = {
+    id:                 d.id,
+    name:               d.name,
+    rssi:               d.rssi,
+    battery:            d.battery,
+    status:             d.status,
+    discoveredServices: d.discoveredServices,
+  };
+  // Shure-specific fields (undefined on Sennheiser devices — omitted by JSON.stringify)
+  if (d.type)          e.type          = d.type;
+  if (d.batteryMins  !== undefined) e.batteryMins  = d.batteryMins;
+  if (d.channel      !== undefined) e.channel      = d.channel;
+  if (d.receiverHost !== undefined) e.receiverHost = d.receiverHost;
+  return e;
 }
 
 /** Connect and discover battery characteristic */
@@ -322,6 +366,13 @@ async function refreshDevice(id) {
   const device = devices.get(id);
   if (!device || device.status !== 'connected') return;
 
+  // Route to the correct refresh implementation based on device type
+  if (device.type === 'shure') {
+    refreshShureDevice(id);
+    return;
+  }
+
+  // Sennheiser BLE refresh
   const { services } = await new Promise(res =>
     device.peripheral.discoverAllServicesAndCharacteristics(
       (err, svcs) => res({ services: svcs || [] })
@@ -330,6 +381,184 @@ async function refreshDevice(id) {
 
   const char = findBatteryCharacteristic(services);
   if (char) await readBattery(device, char);
+}
+
+// ── Shure SLXD TCP ─────────────────────────────────────────────────────────
+// Protocol: ASCII commands over TCP port 2202.
+// Commands:  < GET {ch} TX_BATT_BARS >  →  < REP {ch} TX_BATT_BARS 004 >  (0-5, 255=unknown)
+//            < GET {ch} TX_BATT_MINS >  →  < REP {ch} TX_BATT_MINS 00300 > (minutes, 65535=unknown)
+// Receiver also sends autonomous REP messages on value changes.
+
+const REP_RE = /< REP (\d+) (TX_BATT_BARS|TX_BATT_MINS) (\d+) >/;
+
+/** Boot entry point — called once at startup */
+function initShure() {
+  if (SHURE_HOSTS.length === 0) {
+    console.log('[Shure] No hosts configured. Add IPs to config.json or set SHURE_HOSTS env var.');
+    return;
+  }
+  SHURE_HOSTS.forEach(hostCfg => {
+    hostCfg.reconnectDelay = SHURE_RECONNECT_BASE_MS;
+    hostCfg.socket         = null;
+    hostCfg.pollTimer      = null;
+    openShureTcp(hostCfg);
+  });
+}
+
+/** Open TCP connection to one receiver and attach all event handlers */
+function openShureTcp(hostCfg) {
+  if (hostCfg.socket) {
+    try { hostCfg.socket.destroy(); } catch { /* ignore */ }
+  }
+
+  console.log(`[Shure] Connecting to ${hostCfg.host}:${SHURE_PORT}…`);
+
+  // Mark all existing channels for this host as 'connecting'
+  for (const d of devices.values()) {
+    if (d.receiverHost === hostCfg.host) {
+      d.status = 'connecting';
+      broadcast({ type: 'device_update', device: devEntry(d) });
+    }
+  }
+
+  const socket = net.createConnection({ host: hostCfg.host, port: SHURE_PORT });
+  hostCfg.socket = socket;
+
+  let lineBuffer = '';
+
+  socket.setEncoding('utf8');
+  socket.setTimeout(60_000);  // detect silent disconnects
+
+  socket.on('connect', () => {
+    console.log(`[Shure] Connected to ${hostCfg.host}`);
+    hostCfg.reconnectDelay = SHURE_RECONNECT_BASE_MS;  // reset backoff
+
+    // Query both channels immediately
+    SHURE_CHANNELS.forEach(ch => queryShureChannel(socket, ch));
+
+    // Periodic poll fallback in case autonomous REPs stop
+    clearInterval(hostCfg.pollTimer);
+    hostCfg.pollTimer = setInterval(() => {
+      SHURE_CHANNELS.forEach(ch => queryShureChannel(socket, ch));
+    }, SHURE_POLL_INTERVAL_MS);
+  });
+
+  socket.on('data', chunk => {
+    lineBuffer += chunk;
+    // Process complete lines (terminated by \r, \n, or \r\n)
+    const lines = lineBuffer.split(/\r?\n|\r/);
+    lineBuffer  = lines.pop();  // keep any incomplete trailing fragment
+    lines.forEach(line => {
+      if (line.trim()) parseShureLine(hostCfg, line.trim());
+    });
+  });
+
+  socket.on('timeout', () => {
+    console.warn(`[Shure] ${hostCfg.host} socket timeout — reconnecting`);
+    socket.destroy();
+  });
+
+  socket.on('close', () => {
+    console.warn(`[Shure] ${hostCfg.host} disconnected`);
+    clearInterval(hostCfg.pollTimer);
+
+    // Mark all channels for this host as scanning
+    for (const d of devices.values()) {
+      if (d.receiverHost === hostCfg.host && d.status !== 'scanning') {
+        d.status  = 'scanning';
+        d.battery = null;
+        broadcast({ type: 'device_update', device: devEntry(d) });
+      }
+    }
+
+    scheduleShureReconnect(hostCfg);
+  });
+
+  socket.on('error', err => {
+    // 'close' fires immediately after 'error', so just log here
+    console.error(`[Shure] ${hostCfg.host} error: ${err.message}`);
+  });
+}
+
+/** Send both battery queries for one channel */
+function queryShureChannel(socket, ch) {
+  try {
+    socket.write(`< GET ${ch} TX_BATT_BARS >\r\n`);
+    socket.write(`< GET ${ch} TX_BATT_MINS >\r\n`);
+  } catch (err) {
+    console.error(`[Shure] queryShureChannel write error: ${err.message}`);
+  }
+}
+
+/** Parse one line from the TCP stream */
+function parseShureLine(hostCfg, line) {
+  const m = line.match(REP_RE);
+  if (!m) return;
+
+  const ch       = parseInt(m[1], 10);
+  const property = m[2];
+  const rawVal   = parseInt(m[3], 10);
+  const id       = `${hostCfg.host}:ch${ch}`;
+
+  if (!devices.has(id)) {
+    // First REP for this channel — create device entry
+    const chName = SHURE_CHANNELS.length > 1
+      ? `${hostCfg.name} – Ch.${ch + 1}`
+      : hostCfg.name;
+
+    /** @type {DeviceState} */
+    const device = {
+      id,
+      name:               chName,
+      rssi:               null,
+      battery:            null,
+      batteryMins:        null,
+      status:             'connected',
+      type:               'shure',
+      channel:            ch,
+      receiverHost:       hostCfg.host,
+      discoveredServices: [],
+      socket:             hostCfg.socket,
+      pollTimer:          null,
+      reconnectDelay:     SHURE_RECONNECT_BASE_MS,
+    };
+    devices.set(id, device);
+    broadcast({ type: 'device_found', device: devEntry(device) });
+  }
+
+  const device = devices.get(id);
+  device.status = 'connected';
+
+  if (property === 'TX_BATT_BARS') {
+    device.battery = rawVal === 255 ? null : Math.min(5, rawVal) * 20;
+    broadcast({ type: 'battery', id, battery: device.battery, batteryMins: device.batteryMins });
+  }
+
+  if (property === 'TX_BATT_MINS') {
+    device.batteryMins = rawVal === 65535 ? null : rawVal;
+    broadcast({ type: 'battery', id, battery: device.battery, batteryMins: device.batteryMins });
+  }
+}
+
+/** Reconnect with exponential backoff, capped at SHURE_RECONNECT_MAX_MS */
+function scheduleShureReconnect(hostCfg) {
+  hostCfg.reconnectDelay = Math.min(
+    (hostCfg.reconnectDelay || SHURE_RECONNECT_BASE_MS) * 2,
+    SHURE_RECONNECT_MAX_MS
+  );
+  console.log(`[Shure] Reconnecting to ${hostCfg.host} in ${hostCfg.reconnectDelay / 1000}s…`);
+  setTimeout(() => openShureTcp(hostCfg), hostCfg.reconnectDelay);
+}
+
+/** One-shot refresh for a Shure device channel, triggered by the frontend Refresh button */
+function refreshShureDevice(id) {
+  const device = devices.get(id);
+  if (!device || device.type !== 'shure') return;
+
+  const hostCfg = SHURE_HOSTS.find(h => h.host === device.receiverHost);
+  if (!hostCfg || !hostCfg.socket) return;
+
+  queryShureChannel(hostCfg.socket, device.channel);
 }
 
 // ── Scan watchdog — restart if nothing found ───────────────────────────────
@@ -343,9 +572,11 @@ setInterval(() => {
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 server.listen(HTTP_PORT, () => {
-  console.log(`\n🎤  Sennheiser Battery Monitor`);
+  console.log(`\n🎤  Wireless Battery Monitor`);
   console.log(`    http://localhost:${HTTP_PORT}`);
-  console.log(`    Discovery mode: ${DISCOVERY_MODE ? 'ON (logging ALL BLE devices)' : 'OFF'}`);
-  console.log(`    Watching for devices advertising: ${SENNHEISER_NAME_PREFIXES.join(', ')}\n`);
+  console.log(`    BLE discovery mode: ${DISCOVERY_MODE ? 'ON (logging ALL BLE devices)' : 'OFF'}`);
+  console.log(`    Sennheiser: watching for ${SENNHEISER_NAME_PREFIXES.join(', ')}`);
+  console.log(`    Shure hosts: ${SHURE_HOSTS.length ? SHURE_HOSTS.map(h => h.host).join(', ') : 'none (add to config.json)'}\n`);
   initNoble();
+  initShure();
 });

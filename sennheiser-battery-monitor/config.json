@@ -1,0 +1,5 @@
+{
+  "shureHosts": [
+    { "host": "192.168.1.10", "name": "Shure SLXD Receiver 1" }
+  ]
+}

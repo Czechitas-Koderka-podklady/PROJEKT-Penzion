@@ -210,6 +210,14 @@ main {
   text-overflow: ellipsis;
 }
 
+/* Card badges row */
+.card-badges {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  flex-shrink: 0;
+}
+
 /* Status badge */
 .status-badge {
   font-size: .7rem;
@@ -219,13 +227,26 @@ main {
   padding: .2rem .55rem;
   border-radius: 99px;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .status-badge[data-status="connected"]  { background: rgba(34,197,94,.15);  color: var(--green); }
 .status-badge[data-status="connecting"] { background: rgba(245,158,11,.15); color: var(--amber); }
 .status-badge[data-status="scanning"]   { background: rgba(79,142,247,.15); color: var(--accent); }
 .status-badge[data-status="error"]      { background: rgba(239,68,68,.15);  color: var(--red); }
+
+/* Transport badge (BLE / NET) */
+.transport-badge {
+  font-size: .65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  padding: .2rem .5rem;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.transport-badge[data-transport="ble"] { background: rgba(79,142,247,.12); color: var(--accent); }
+.transport-badge[data-transport="net"] { background: rgba(34,197,94,.12);  color: var(--green); }
 
 /* Battery section */
 .battery-section {

@@ -79,7 +79,7 @@ function handleMessage(msg) {
       upsertDevice(msg.device);
       break;
     case 'battery':
-      updateBattery(msg.id, msg.battery);
+      updateBattery(msg.id, msg.battery, msg.batteryMins);
       break;
     case 'rssi':
       updateRssi(msg.id, msg.rssi);
@@ -141,44 +141,75 @@ function createCard(device) {
 }
 
 function updateCard(card, device) {
+  const isShure = device.type === 'shure';
+
   card.querySelector('.card-name').textContent = device.name;
 
   // Status badge
   const badge = card.querySelector('.status-badge');
-  badge.textContent   = device.status;
+  badge.textContent    = device.status;
   badge.dataset.status = device.status;
 
+  // Transport badge (BLE / NET)
+  const tbadge = card.querySelector('.transport-badge');
+  tbadge.textContent       = isShure ? 'NET' : 'BLE';
+  tbadge.dataset.transport = isShure ? 'net'  : 'ble';
+
   // Battery
-  setBatteryDisplay(card, device.battery);
+  setBatteryDisplay(card, device.battery, isShure);
 
-  // RSSI
-  updateRssiDisplay(card, device.rssi);
+  // RSSI row: meaningful only for BLE
+  const rssiRow = card.querySelector('.rssi-row');
+  rssiRow.classList.toggle('hidden', isShure);
+  if (!isShure) updateRssiDisplay(card, device.rssi);
 
-  // Services list
-  const list = card.querySelector('.services-list');
+  // Details panel — content differs by device type
+  const summary = card.querySelector('.details-summary');
+  const list    = card.querySelector('.services-list');
   list.innerHTML = '';
-  if (device.discoveredServices && device.discoveredServices.length) {
-    device.discoveredServices.forEach(uuid => {
+
+  if (isShure) {
+    summary.textContent = 'Channel info';
+    const items = [
+      `Channel: ${(device.channel ?? 0) + 1}`,
+      `Receiver: ${device.receiverHost ?? '—'}`,
+      formatBatteryMins(device.batteryMins),
+    ];
+    items.forEach(text => {
       const li = document.createElement('li');
-      li.textContent = uuid;
+      li.textContent = text;
       list.appendChild(li);
     });
   } else {
-    const li = document.createElement('li');
-    li.textContent = 'None discovered yet';
-    list.appendChild(li);
+    summary.textContent = 'Discovered BLE services';
+    if (device.discoveredServices && device.discoveredServices.length) {
+      device.discoveredServices.forEach(uuid => {
+        const li = document.createElement('li');
+        li.textContent = uuid;
+        list.appendChild(li);
+      });
+    } else {
+      const li = document.createElement('li');
+      li.textContent = 'None discovered yet';
+      list.appendChild(li);
+    }
   }
 }
 
-function setBatteryDisplay(card, pct) {
-  const pctEl   = card.querySelector('.battery-pct');
+// ── Battery display ───────────────────────────────────────────────────────
+function setBatteryDisplay(card, pct, isShure) {
+  const pctEl    = card.querySelector('.battery-pct');
   const ringFill = card.querySelector('.ring-fill');
   const barFill  = card.querySelector('.battery-fill');
+  const label    = card.querySelector('.battery-label');
 
   if (pct == null) {
     pctEl.textContent = '—';
     ringFill.style.strokeDashoffset = CIRCUMFERENCE;
-    barFill.style.width = '0%';
+    ringFill.dataset.level = '';
+    barFill.style.width    = '0%';
+    barFill.dataset.level  = '';
+    if (label) label.textContent = isShure ? '— / 5 bars' : 'Battery level';
     return;
   }
 
@@ -186,18 +217,53 @@ function setBatteryDisplay(card, pct) {
   const offset  = CIRCUMFERENCE - (clamped / 100) * CIRCUMFERENCE;
   const level   = clamped > 50 ? 'high' : clamped > 20 ? 'medium' : 'low';
 
-  pctEl.textContent = clamped;
+  pctEl.textContent              = clamped;
   ringFill.style.strokeDashoffset = offset;
-  ringFill.dataset.level = level;
-  barFill.style.width    = `${clamped}%`;
-  barFill.dataset.level  = level;
+  ringFill.dataset.level         = level;
+  barFill.style.width            = `${clamped}%`;
+  barFill.dataset.level          = level;
+
+  if (label) {
+    if (isShure) {
+      const bars = Math.round(clamped / 20);
+      label.textContent = `${bars} / 5 bars`;
+    } else {
+      label.textContent = 'Battery level';
+    }
+  }
 }
 
-function updateBattery(id, battery) {
+function updateBattery(id, battery, batteryMins) {
   const card = cardMap.get(id);
-  if (card) setBatteryDisplay(card, battery);
+  if (!card) return;
+
+  const isShure = card.querySelector('.transport-badge')?.dataset.transport === 'net';
+  setBatteryDisplay(card, battery, isShure);
+
+  if (isShure && batteryMins !== undefined) {
+    updateBatteryMins(card, batteryMins);
+  }
 }
 
+/** Update the "Time remaining" line in a Shure card's details list */
+function updateBatteryMins(card, batteryMins) {
+  const list  = card.querySelector('.services-list');
+  const items = list.querySelectorAll('li');
+  if (items.length >= 3) {
+    items[2].textContent = formatBatteryMins(batteryMins);
+  }
+}
+
+function formatBatteryMins(mins) {
+  if (mins == null) return 'Time remaining: unknown';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0
+    ? `Time remaining: ${h}h ${m.toString().padStart(2, '0')}min`
+    : `Time remaining: ${m}min`;
+}
+
+// ── RSSI ──────────────────────────────────────────────────────────────────
 function updateRssiDisplay(card, rssi) {
   card.querySelector('.rssi-value').textContent =
     rssi != null ? `${rssi} dBm` : '— dBm';
