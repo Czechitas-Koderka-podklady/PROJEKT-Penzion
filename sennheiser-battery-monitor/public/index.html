@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sennheiser Battery Monitor</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="logo">
+        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M12 1a4 4 0 0 1 4 4v7a4 4 0 0 1-8 0V5a4 4 0 0 1 4-4z" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <line x1="12" y1="19" x2="12" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <line x1="8" y1="23" x2="16" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span>Sennheiser Battery Monitor</span>
+      </div>
+      <div class="header-status">
+        <span id="ble-indicator" class="indicator indicator--off" title="BLE adapter status"></span>
+        <span id="ble-label">BLE: waiting…</span>
+        <span class="divider"></span>
+        <span id="ws-indicator" class="indicator indicator--off" title="WebSocket connection"></span>
+        <span id="ws-label">Server: connecting…</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Scanning banner -->
+    <div id="scanning-bar" class="scanning-bar hidden">
+      <span class="pulse-dot"></span>
+      Scanning for Sennheiser EW-D / EW-DP transmitters…
+    </div>
+
+    <!-- Empty state -->
+    <div id="empty-state" class="empty-state">
+      <div class="empty-icon">
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="32" cy="32" r="30" stroke="currentColor" stroke-width="2"/>
+          <path d="M32 10a10 10 0 0 1 10 10v14a10 10 0 0 1-20 0V20A10 10 0 0 1 32 10z" stroke="currentColor" stroke-width="2"/>
+          <path d="M44 28v6a12 12 0 0 1-24 0v-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <line x1="32" y1="46" x2="32" y2="54" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <h2>No transmitters found yet</h2>
+      <p>Make sure your Sennheiser EW-D or EW-DP transmitter is powered on and within Bluetooth range (~10 m).</p>
+      <p class="hint">The server scans continuously — devices will appear automatically when discovered.</p>
+    </div>
+
+    <!-- Device grid -->
+    <div id="device-grid" class="device-grid hidden"></div>
+  </main>
+
+  <!-- Device card template -->
+  <template id="card-template">
+    <article class="device-card" data-id="">
+      <div class="card-header">
+        <div class="card-name-row">
+          <svg class="mic-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M12 1a4 4 0 0 1 4 4v7a4 4 0 0 1-8 0V5a4 4 0 0 1 4-4z" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <line x1="12" y1="19" x2="12" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <h3 class="card-name">Device</h3>
+        </div>
+        <span class="status-badge">connecting</span>
+      </div>
+
+      <div class="battery-section">
+        <!-- Circular progress ring -->
+        <div class="ring-wrapper">
+          <svg class="ring" viewBox="0 0 120 120">
+            <circle class="ring-bg"    cx="60" cy="60" r="50" />
+            <circle class="ring-fill"  cx="60" cy="60" r="50" />
+          </svg>
+          <div class="ring-center">
+            <span class="battery-pct">—</span>
+            <span class="battery-unit">%</span>
+          </div>
+        </div>
+
+        <!-- Battery bar (icon-style) -->
+        <div class="battery-bar-wrapper">
+          <div class="battery-icon">
+            <div class="battery-body">
+              <div class="battery-fill"></div>
+            </div>
+            <div class="battery-tip"></div>
+          </div>
+          <span class="battery-label">Battery level</span>
+        </div>
+      </div>
+
+      <div class="card-footer">
+        <div class="rssi-row">
+          <svg class="signal-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M1.42 9A16 16 0 0 1 22.58 9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="12" cy="20" r="1" fill="currentColor"/>
+          </svg>
+          <span class="rssi-value">— dBm</span>
+        </div>
+
+        <button class="refresh-btn" data-id="">
+          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M23 4v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Refresh
+        </button>
+      </div>
+
+      <details class="services-details">
+        <summary>Discovered BLE services</summary>
+        <ul class="services-list"></ul>
+      </details>
+    </article>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>

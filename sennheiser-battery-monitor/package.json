@@ -1,0 +1,19 @@
+{
+  "name": "sennheiser-battery-monitor",
+  "version": "1.0.0",
+  "description": "Real-time battery status monitor for Sennheiser EW-D / EW-DP wireless transmitters via BLE",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "@abandonware/noble": "^1.9.2-20",
+    "express": "^4.18.2",
+    "ws": "^8.16.0"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  },
+  "license": "MIT"
+}
