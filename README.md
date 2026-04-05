@@ -1,64 +1,87 @@
-# Penzion u vody
+# Sennheiser Battery Monitor
 
-Povinný úkol pro kurz Staň se kóderkou od Czechitas.
+Real-time battery status webapp for **Sennheiser EW-D / EW-DP** wireless transmitters via Bluetooth Low Energy.
 
-- [Cíl úkolu](#Cíl-úkolu)
-- [Bonusové úkoly](#Bonusové-úkoly)
-- [Jak si stáhnout podklady](#Jak-si-stáhnout-podklady)
+## Architecture
 
-Než začneš s projektem cokoliv dělat, přečti si prosím celý tento text až do konce.
+```
+Browser (WebSocket client)
+        ↕  ws://localhost:3000
+Node.js server (express + ws)
+        ↕  BLE (@abandonware/noble)
+Sennheiser EW-D / EW-DP transmitter
+```
 
-Tentokrát jako podklad dostáváš kompletně nakódovaný web o pěti stránkách. Tvým úkolem je udělat z něho Eleventy projekt, z částí stránky společných pro celý web udělat šablonu, ve stránkách samotných nechat pouze obsah a vše nastavit tak, aby výsledkem byl opět hotový a funkční web. Tento web pak vystav na Netlify.
+## Requirements
 
-![Ukázka výsledku](ukazka-vysledku.jpg)
+- **Node.js** ≥ 16
+- **Linux** with BlueZ (recommended) **or** macOS with Bluetooth enabled
+- On Linux: run with `sudo` or grant raw Bluetooth permissions to Node (see below)
+- Sennheiser EW-D or EW-DP transmitter powered on and within ~10 m
 
+## Installation
 
-## Cíl úkolu
+```bash
+cd sennheiser-battery-monitor
+npm install
+```
 
-Cílem tohoto úkolu je hlavně vyzkoušet si základní práci s generátorem statických webů Eleventy:
-- **Práce s Eleventy**
-  - součástí zadání je kompletně nakódovaný pětistránkový web (HTML, CSS, obrázky)
-  - proveď v projektu `npm init` a nainstaluj Eleventy
-  - nakonfiguruj Eleventy podle instrukcí v lekci **Eleventy - konfigurace** (hlavně aby se do sestaveného webu kopírovaly složky `css` a `images`)
-  - v sekci `scripts` souboru *package.json* vytvoř dva skripty `build` a `serve`
-  - spusť web lokálně pomocí skriptu `serve` a vyzkoušej, zda vše funguje správně
-- **Vytvoření šablony**
-  - všech pět stránek webu má společnou hlavičku a patičku
-  - vytvoř ze společných částí šablonu podle instrukcí v lekci **Eleventy - První šablona**
-  - v HTML stránkách nech pouze obsah unikátní pro danou stránku
-  - do stránek přidej **front matter** a nastav stránky tak, aby používaly vytvořenou šablonu
-  - v HTML (v šabloně i v obsahu) a v CSS uprav cesty k obrázkům, stylům, apod. tak, aby začínaly lomítkem a ukazovaly na správné soubory
-  - v šabloně uprav menu, aby ukazovalo na správné adresy stránek, až Eleventy vygeneruje výsledný web
-- **Práce s Gitem**
-  - ověř, že v souboru *.gitignore* ignorujeme složku *_site* a *node_modules*, protože ani jednu z nich v Gitu nechceme ukládat
-  - proveď commit a push řešení na GitHub
-- **Netlify**
-  - pokud ještě nemáš, tak si vytvoř účet na [Netlify](https://netlify.com)
-  - na Netlify si založ nový web podle instrukcí v lekci **Eleventy - Publikování na Netlify**
-  - jako zdroj pro vytvořený web nastav svůj GitHub repozitář s tímto úkolem
-  - pokud se na Netlify podaří web sestavit a publikovat, zkopíruj jeho adresu a vlož ji do popisu GitHub repozitáře, aby koučové mohli zkontrolovat, zda ti web na Netlify opravdu běží
+### Linux: grant BLE permissions without sudo
 
+```bash
+sudo setcap cap_net_raw+eip $(eval readlink -f `which node`)
+```
 
-## Bonusové úkoly
+## Usage
 
-Kdyby ti chybělo kódování HTML a CSS a máš-li hotovou povinnou část úkolu, můžeš si s úkolem dál pohrát:
+```bash
+npm start
+# then open http://localhost:3000
+```
 
-- **Responzivní webdesign**
-  - v CSS je nakódovaná pouze počítačová verze webu
-  - vymysli, jak by mohla vypadat mobilní a tabletová verze a doplň je do CSS
-  - nezapomeň, že používáme přístup **mobile first**, takže je pravděpodobné, že části již hotového CSS budeš muset trochu přeskládat
-- **Kódování CSS**
-  - pokud se opravdu nudíš, můžeš obsah CSS souboru kompletně vymazat a celý web si nákódovat od začátku sama
-  - když budeš chtít, můžeš použít i Sass
-- **BEM**
-  - v extrémním případě, že ani předchozí úkol nezahnal tvoji nudu, můžeš vymazat i obsah HTML souborů a nakódovat si i celou strukturu webu
-  - odhodláš-li se k tomuto kroku, snaž se při kódování HTML držet metodiky BEM pro pojmenování tříd
+The server scans continuously. Transmitters appear automatically when discovered.
 
+### Discovery mode
 
-## Jak si stáhnout podklady
+If no battery data appears, enable discovery mode to log **all** BLE devices and their service UUIDs:
 
-1. Udělej si **fork** této repozitáře - tím se ti úkol zkopíruje do tvého GitHub profilu.
-2. Forknutou repozitář si naklonuj k sobě na disk.
+```bash
+DISCOVERY=1 npm start
+```
 
-Pokud nevíš, co je to **fork repozitáře** a jak ho provést, podívej se na [krátké video](https://youtu.be/K7rE3jRCjD4).
+Then use **nRF Connect** (iOS/Android/Desktop) to browse the connected transmitter and identify which service/characteristic holds battery data. Update `SENNHEISER_SERVICE_UUID` and `SENNHEISER_BATTERY_CHAR` in `server.js`.
 
+## Protocol notes for EW-D / EW-DP
+
+| Feature | Detail |
+|---------|--------|
+| BLE stack | Bluetooth Low Energy (BLE 4.x+) |
+| Standard Battery Service | UUID `0x180F`, characteristic `0x2A19` (single byte 0–100 %) |
+| Sennheiser proprietary | **UUIDs not publicly documented** — discoverable via nRF Connect |
+| Smart Assist app | Uses BLE to read battery, RF level, transmitter name |
+| Notifications | Supported if characteristic has `notify` property |
+
+### Why proprietary UUIDs may be needed
+
+Sennheiser's Smart Assist mobile app communicates over BLE using custom GATT services. The UUIDs are not published in Sennheiser's public developer documentation. This server tries the standard Battery Service first; if the transmitter does not expose it, you will need to:
+
+1. Connect with **nRF Connect** (free app) while the transmitter is on
+2. Browse all services and characteristics
+3. Look for a characteristic whose value changes as you change battery level
+4. Note the UUID and add it to `server.js` as `SENNHEISER_SERVICE_UUID` / `SENNHEISER_BATTERY_CHAR`
+
+### Alternative: SSC REST API (EW-DX only)
+
+EW-DX receivers expose a documented REST API (SSCv2 / OpenAPI 1.7) over your local network:
+
+```
+GET https://<receiver-ip>/api/...
+```
+
+See: https://docs.cloud.sennheiser.com/en-us/api-docs/
+
+## Custom port
+
+```bash
+PORT=8080 npm start
+```
